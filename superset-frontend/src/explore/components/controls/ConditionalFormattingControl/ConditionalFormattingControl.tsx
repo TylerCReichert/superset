@@ -19,10 +19,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from '@apache-superset/core/translation';
 import { styled, css } from '@apache-superset/core/theme';
-import { Comparator } from '@superset-ui/chart-controls';
+import { Comparator, DateComparisonMode } from '@superset-ui/chart-controls';
 import { Icons } from '@superset-ui/core/components/Icons';
 import ControlHeader from 'src/explore/components/ControlHeader';
 import { FormattingPopover } from './FormattingPopover';
+import { relativeDateUnitOptions } from './constants';
 import {
   ConditionalFormattingConfig,
   ConditionalFormattingControlProps,
@@ -130,13 +131,34 @@ const ConditionalFormattingControl = ({
     setConditionalFormattingConfigs(newConfigs);
   };
 
-  const createLabel = ({
-    column,
-    operator,
-    targetValue,
-    targetValueLeft,
-    targetValueRight,
-  }: ConditionalFormattingConfig) => {
+  const createLabel = (config: ConditionalFormattingConfig) => {
+    const { column, operator } = config;
+    const isTemporal = config.dateComparisonMode !== undefined;
+    const isRelative =
+      config.dateComparisonMode === DateComparisonMode.Relative;
+    const unitLabel =
+      relativeDateUnitOptions.find(
+        option => option.value === config.relativeUnit,
+      )?.label ?? '';
+    const describeDateTarget = (date?: string, offset?: number) => {
+      if (!isRelative) {
+        return date?.replace('T', ' ');
+      }
+      if (offset === undefined) {
+        return undefined;
+      }
+      const sign = offset < 0 ? '-' : '+';
+      return `${t('now')} ${sign} ${Math.abs(offset)} ${unitLabel}`;
+    };
+    const targetValue = isTemporal
+      ? describeDateTarget(config.targetDate, config.relativeOffset)
+      : config.targetValue;
+    const targetValueLeft = isTemporal
+      ? describeDateTarget(config.targetDateLeft, config.relativeOffsetLeft)
+      : config.targetValueLeft;
+    const targetValueRight = isTemporal
+      ? describeDateTarget(config.targetDateRight, config.relativeOffsetRight)
+      : config.targetValueRight;
     const columnName = (column && verboseMap?.[column]) ?? column;
     switch (operator) {
       case Comparator.None:

@@ -979,7 +979,8 @@ const config: ControlPanelConfig = {
                         coltypes[index] === GenericDataType.Numeric ||
                         (!hasTimeComparison &&
                           (coltypes[index] === GenericDataType.String ||
-                            coltypes[index] === GenericDataType.Boolean))
+                            coltypes[index] === GenericDataType.Boolean ||
+                            coltypes[index] === GenericDataType.Temporal))
                       ) {
                         acc.push({
                           value: colname,

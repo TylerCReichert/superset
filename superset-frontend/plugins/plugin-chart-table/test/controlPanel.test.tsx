@@ -247,6 +247,36 @@ test('extraColorChoices not included when time_compare is empty array', () => {
   expect(result.extraColorChoices).toEqual([]);
 });
 
+const createMockChartWithTemporalColumn = () => ({
+  chartStatus: 'success' as const,
+  queriesResponse: [
+    {
+      colnames: ['ds', 'col1'],
+      coltypes: [GenericDataType.Temporal, GenericDataType.Numeric],
+    },
+  ],
+});
+
+test('columnOptions include temporal columns as condition sources', () => {
+  const controlConfig = findConditionalFormattingControl();
+  const result = controlConfig!.mapStateToProps!(
+    createMockExplore(undefined),
+    createMockControlStateForConditionalFormatting(),
+    createMockChartWithTemporalColumn(),
+  );
+
+  expect(result.columnOptions).toEqual([
+    expect.objectContaining({
+      value: 'ds',
+      dataType: GenericDataType.Temporal,
+    }),
+    expect.objectContaining({
+      value: 'col1',
+      dataType: GenericDataType.Numeric,
+    }),
+  ]);
+});
+
 test('consistency between extraColorChoices and columnOptions', () => {
   const controlConfig = findConditionalFormattingControl();
   expect(controlConfig).toBeTruthy();

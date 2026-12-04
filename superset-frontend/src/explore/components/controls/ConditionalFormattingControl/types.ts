@@ -25,6 +25,8 @@ import {
   ObjectFormattingEnum,
   BoundUnit,
   PercentDenominator,
+  DateComparisonMode,
+  RelativeDateUnit,
 } from '@superset-ui/chart-controls';
 import { GenericDataType } from '@apache-superset/core/common';
 import { type RGBColor } from '@superset-ui/core/components';
@@ -34,6 +36,14 @@ export type ConditionalFormattingConfig = {
   targetValue?: number;
   targetValueLeft?: number;
   targetValueRight?: number;
+  dateComparisonMode?: DateComparisonMode;
+  targetDate?: string;
+  targetDateLeft?: string;
+  targetDateRight?: string;
+  relativeOffset?: number;
+  relativeOffsetLeft?: number;
+  relativeOffsetRight?: number;
+  relativeUnit?: RelativeDateUnit;
   column?: string;
   colorScheme?: RGBColor | string;
   toAllRow?: boolean;

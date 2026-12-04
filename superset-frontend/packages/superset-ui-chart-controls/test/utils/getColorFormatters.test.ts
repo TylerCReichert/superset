@@ -17,6 +17,7 @@
  * under the License.
  */
 import { configure } from '@apache-superset/core/translation';
+import { DateWithFormatter } from '@superset-ui/core';
 import {
   Comparator,
   getOpacity,
@@ -25,12 +26,17 @@ import {
   getDivergingColor,
   BoundUnit,
   PercentDenominator,
+  DateComparisonMode,
+  RelativeDateUnit,
 } from '../../src';
 import {
   getColorFormatters,
   getReadableTextColor,
   getNormalizedTextColor,
   getTextColorForBackground,
+  resolveRelativeDate,
+  startOfDateUnit,
+  toTimestamp,
 } from '../../src/utils/getColorFormatters';
 
 configure();
@@ -1569,4 +1575,445 @@ test('getColorFunction GREATER_THAN ignores diverging fields even when fully set
     [25, 100],
   );
   expect(colorFunction(100)).toEqual('#FF0000FF');
+});
+
+const RED = '#FF0000';
+// Wednesday 2024-05-15 13:30:00 UTC
+const NOW = Date.UTC(2024, 4, 15, 13, 30);
+const dateValues = [
+  '2024-01-14T00:00:00',
+  '2024-01-15T00:00:00',
+  '2024-01-16T00:00:00',
+];
+
+const absoluteRule = (operator: Comparator, targetDate: string) => ({
+  operator,
+  colorScheme: RED,
+  column: 'ds',
+  dateComparisonMode: DateComparisonMode.Absolute,
+  targetDate,
+});
+
+const absoluteRangeRule = (operator: Comparator) => ({
+  operator,
+  colorScheme: RED,
+  column: 'ds',
+  dateComparisonMode: DateComparisonMode.Absolute,
+  targetDateLeft: '2024-01-10T00:00:00',
+  targetDateRight: '2024-01-20T00:00:00',
+});
+
+const relativeRule = (
+  operator: Comparator,
+  relativeOffset: number,
+  relativeUnit = RelativeDateUnit.Day,
+) => ({
+  operator,
+  colorScheme: RED,
+  column: 'ds',
+  dateComparisonMode: DateComparisonMode.Relative,
+  relativeOffset,
+  relativeUnit,
+});
+
+const mockNow = () => jest.spyOn(Date, 'now').mockReturnValue(NOW);
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+test('toTimestamp converts dates, epochs and strings to epoch milliseconds', () => {
+  const expected = Date.UTC(2024, 0, 15, 10, 30);
+  expect(toTimestamp(new Date(expected))).toEqual(expected);
+  expect(toTimestamp(expected)).toEqual(expected);
+  // strings without an offset are read as UTC
+  expect(toTimestamp('2024-01-15T10:30:00')).toEqual(expected);
+  expect(toTimestamp('2024-01-15 10:30:00')).toEqual(expected);
+  expect(toTimestamp('2024-01-15T12:30:00+02:00')).toEqual(expected);
+  expect(toTimestamp('2024-01-15')).toEqual(Date.UTC(2024, 0, 15));
+  expect(toTimestamp(new DateWithFormatter('2024-01-15T10:30:00'))).toEqual(
+    expected,
+  );
+});
+
+test('toTimestamp returns undefined for blank and unparseable values', () => {
+  expect(toTimestamp(null)).toBeUndefined();
+  expect(toTimestamp(undefined)).toBeUndefined();
+  expect(toTimestamp('')).toBeUndefined();
+  expect(toTimestamp('   ')).toBeUndefined();
+  expect(toTimestamp('not a date')).toBeUndefined();
+  expect(toTimestamp(NaN)).toBeUndefined();
+  expect(toTimestamp(true)).toBeUndefined();
+  expect(toTimestamp(new Date('invalid'))).toBeUndefined();
+  // 'new Date(null)' is 1970-01-01, but a blank date must stay blank
+  expect(toTimestamp(new DateWithFormatter(null))).toBeUndefined();
+  expect(toTimestamp(new DateWithFormatter(''))).toBeUndefined();
+});
+
+test('absolute date rules compare Date, string and epoch cell values alike', () => {
+  const colorFunction = getColorFunction(
+    absoluteRule(Comparator.GreaterThan, '2024-01-15T00:00:00'),
+    dateValues,
+  );
+  expect(colorFunction('2024-01-16T00:00:00')).toEqual(RED);
+  expect(colorFunction(new Date(Date.UTC(2024, 0, 16)))).toEqual(RED);
+  expect(colorFunction(new DateWithFormatter('2024-01-16T00:00:00'))).toEqual(
+    RED,
+  );
+  expect(colorFunction(Date.UTC(2024, 0, 16))).toEqual(RED);
+  expect(colorFunction('2024-01-14T00:00:00')).toBeUndefined();
+  expect(colorFunction(new Date(Date.UTC(2024, 0, 14)))).toBeUndefined();
+  expect(colorFunction(Date.UTC(2024, 0, 14))).toBeUndefined();
+});
+
+test('absolute date rules treat the target itself as the boundary', () => {
+  const target = '2024-01-15T00:00:00';
+  const justBefore = '2024-01-14T23:59:59.999';
+  const justAfter = '2024-01-15T00:00:00.001';
+  const evaluate = (operator: Comparator, value: string) =>
+    getColorFunction(absoluteRule(operator, target), dateValues)(value);
+
+  expect(evaluate(Comparator.GreaterThan, target)).toBeUndefined();
+  expect(evaluate(Comparator.GreaterThan, justAfter)).toEqual(RED);
+  expect(evaluate(Comparator.GreaterOrEqual, target)).toEqual(RED);
+  expect(evaluate(Comparator.GreaterOrEqual, justBefore)).toBeUndefined();
+
+  expect(evaluate(Comparator.LessThan, target)).toBeUndefined();
+  expect(evaluate(Comparator.LessThan, justBefore)).toEqual(RED);
+  expect(evaluate(Comparator.LessOrEqual, target)).toEqual(RED);
+  expect(evaluate(Comparator.LessOrEqual, justAfter)).toBeUndefined();
+
+  expect(evaluate(Comparator.Equal, target)).toEqual(RED);
+  expect(evaluate(Comparator.Equal, justAfter)).toBeUndefined();
+  expect(evaluate(Comparator.NotEqual, target)).toBeUndefined();
+  expect(evaluate(Comparator.NotEqual, justAfter)).toEqual(RED);
+});
+
+test('absolute date ranges honor inclusive and exclusive endpoints', () => {
+  const left = '2024-01-10T00:00:00';
+  const right = '2024-01-20T00:00:00';
+  const inside = '2024-01-15T00:00:00';
+  const evaluate = (operator: Comparator, value: string) =>
+    getColorFunction(absoluteRangeRule(operator), dateValues)(value);
+
+  expect(evaluate(Comparator.Between, inside)).toEqual(RED);
+  expect(evaluate(Comparator.Between, left)).toBeUndefined();
+  expect(evaluate(Comparator.Between, right)).toBeUndefined();
+
+  expect(evaluate(Comparator.BetweenOrEqual, left)).toEqual(RED);
+  expect(evaluate(Comparator.BetweenOrEqual, right)).toEqual(RED);
+  expect(
+    evaluate(Comparator.BetweenOrEqual, '2024-01-09T23:59:59'),
+  ).toBeUndefined();
+  expect(
+    evaluate(Comparator.BetweenOrEqual, '2024-01-20T00:00:01'),
+  ).toBeUndefined();
+
+  expect(evaluate(Comparator.BetweenOrLeftEqual, left)).toEqual(RED);
+  expect(evaluate(Comparator.BetweenOrLeftEqual, right)).toBeUndefined();
+
+  expect(evaluate(Comparator.BetweenOrRightEqual, left)).toBeUndefined();
+  expect(evaluate(Comparator.BetweenOrRightEqual, right)).toEqual(RED);
+});
+
+test('startOfDateUnit truncates to the start of each unit in UTC', () => {
+  expect(startOfDateUnit(NOW, RelativeDateUnit.Hour)).toEqual(
+    Date.UTC(2024, 4, 15, 13),
+  );
+  expect(startOfDateUnit(NOW, RelativeDateUnit.Day)).toEqual(
+    Date.UTC(2024, 4, 15),
+  );
+  // weeks start on Monday
+  expect(startOfDateUnit(NOW, RelativeDateUnit.Week)).toEqual(
+    Date.UTC(2024, 4, 13),
+  );
+  expect(
+    startOfDateUnit(Date.UTC(2024, 4, 19, 23, 59), RelativeDateUnit.Week),
+  ).toEqual(Date.UTC(2024, 4, 13));
+  expect(startOfDateUnit(Date.UTC(2024, 4, 13), RelativeDateUnit.Week)).toEqual(
+    Date.UTC(2024, 4, 13),
+  );
+  expect(startOfDateUnit(NOW, RelativeDateUnit.Month)).toEqual(
+    Date.UTC(2024, 4, 1),
+  );
+  expect(startOfDateUnit(NOW, RelativeDateUnit.Quarter)).toEqual(
+    Date.UTC(2024, 3, 1),
+  );
+  expect(startOfDateUnit(NOW, RelativeDateUnit.Year)).toEqual(
+    Date.UTC(2024, 0, 1),
+  );
+});
+
+test('resolveRelativeDate offsets from the start of the current unit', () => {
+  expect(resolveRelativeDate(0, RelativeDateUnit.Day, NOW)).toEqual(
+    Date.UTC(2024, 4, 15),
+  );
+  expect(resolveRelativeDate(-7, RelativeDateUnit.Day, NOW)).toEqual(
+    Date.UTC(2024, 4, 8),
+  );
+  expect(resolveRelativeDate(3, RelativeDateUnit.Day, NOW)).toEqual(
+    Date.UTC(2024, 4, 18),
+  );
+  expect(resolveRelativeDate(-2, RelativeDateUnit.Hour, NOW)).toEqual(
+    Date.UTC(2024, 4, 15, 11),
+  );
+  expect(resolveRelativeDate(-1, RelativeDateUnit.Week, NOW)).toEqual(
+    Date.UTC(2024, 4, 6),
+  );
+  expect(resolveRelativeDate(-1, RelativeDateUnit.Month, NOW)).toEqual(
+    Date.UTC(2024, 3, 1),
+  );
+  expect(resolveRelativeDate(-1, RelativeDateUnit.Quarter, NOW)).toEqual(
+    Date.UTC(2024, 0, 1),
+  );
+  expect(resolveRelativeDate(1, RelativeDateUnit.Year, NOW)).toEqual(
+    Date.UTC(2025, 0, 1),
+  );
+});
+
+test('resolveRelativeDate crosses month and year boundaries', () => {
+  // five months before May 2024 is December 2023
+  expect(resolveRelativeDate(-5, RelativeDateUnit.Month, NOW)).toEqual(
+    Date.UTC(2023, 11, 1),
+  );
+  expect(resolveRelativeDate(8, RelativeDateUnit.Month, NOW)).toEqual(
+    Date.UTC(2025, 0, 1),
+  );
+  expect(resolveRelativeDate(-2, RelativeDateUnit.Quarter, NOW)).toEqual(
+    Date.UTC(2023, 9, 1),
+  );
+  // day offsets across a leap day
+  expect(
+    resolveRelativeDate(-1, RelativeDateUnit.Day, Date.UTC(2024, 2, 1, 6)),
+  ).toEqual(Date.UTC(2024, 1, 29));
+});
+
+test('relative date rules compare against the offset from the current time', () => {
+  mockNow();
+  // -7 days resolves to 2024-05-08T00:00:00Z
+  const after = getColorFunction(relativeRule(Comparator.GreaterThan, -7), []);
+  expect(after('2024-05-08T00:00:00')).toBeUndefined();
+  expect(after('2024-05-08T00:00:00.001')).toEqual(RED);
+  expect(after('2024-05-15T13:30:00')).toEqual(RED);
+  expect(after('2024-05-07T23:59:59.999')).toBeUndefined();
+
+  const onOrAfter = getColorFunction(
+    relativeRule(Comparator.GreaterOrEqual, -7),
+    [],
+  );
+  expect(onOrAfter('2024-05-08T00:00:00')).toEqual(RED);
+  expect(onOrAfter('2024-05-07T23:59:59.999')).toBeUndefined();
+
+  // "< 0 days" is anything before the start of the current day
+  const beforeToday = getColorFunction(
+    relativeRule(Comparator.LessThan, 0),
+    [],
+  );
+  expect(beforeToday('2024-05-14T23:59:59.999')).toEqual(RED);
+  expect(beforeToday('2024-05-15T00:00:00')).toBeUndefined();
+
+  const future = getColorFunction(relativeRule(Comparator.GreaterThan, 1), []);
+  expect(future('2024-05-16T00:00:00')).toBeUndefined();
+  expect(future('2024-05-16T08:00:00')).toEqual(RED);
+});
+
+test('relative equality matches the whole unit period', () => {
+  mockNow();
+  const isToday = getColorFunction(relativeRule(Comparator.Equal, 0), []);
+  expect(isToday('2024-05-15T00:00:00')).toEqual(RED);
+  expect(isToday('2024-05-15T23:59:59.999')).toEqual(RED);
+  expect(isToday('2024-05-14T23:59:59.999')).toBeUndefined();
+  expect(isToday('2024-05-16T00:00:00')).toBeUndefined();
+
+  const isNotToday = getColorFunction(relativeRule(Comparator.NotEqual, 0), []);
+  expect(isNotToday('2024-05-15T12:00:00')).toBeUndefined();
+  expect(isNotToday('2024-05-14T23:59:59.999')).toEqual(RED);
+  expect(isNotToday('2024-05-16T00:00:00')).toEqual(RED);
+
+  const isLastMonth = getColorFunction(
+    relativeRule(Comparator.Equal, -1, RelativeDateUnit.Month),
+    [],
+  );
+  expect(isLastMonth('2024-04-01T00:00:00')).toEqual(RED);
+  expect(isLastMonth('2024-04-30T23:59:59')).toEqual(RED);
+  expect(isLastMonth('2024-03-31T23:59:59')).toBeUndefined();
+  expect(isLastMonth('2024-05-01T00:00:00')).toBeUndefined();
+});
+
+test('relative date ranges honor inclusive and exclusive endpoints', () => {
+  mockNow();
+  // the last seven full days: [2024-05-08, 2024-05-15)
+  const lastSevenDays = getColorFunction(
+    {
+      operator: Comparator.BetweenOrLeftEqual,
+      colorScheme: RED,
+      column: 'ds',
+      dateComparisonMode: DateComparisonMode.Relative,
+      relativeOffsetLeft: -7,
+      relativeOffsetRight: 0,
+      relativeUnit: RelativeDateUnit.Day,
+    },
+    [],
+  );
+  expect(lastSevenDays('2024-05-08T00:00:00')).toEqual(RED);
+  expect(lastSevenDays('2024-05-14T23:59:59.999')).toEqual(RED);
+  expect(lastSevenDays('2024-05-07T23:59:59.999')).toBeUndefined();
+  expect(lastSevenDays('2024-05-15T00:00:00')).toBeUndefined();
+});
+
+test('temporal rules ignore blank and unparseable cell values', () => {
+  const colorFunction = getColorFunction(
+    absoluteRule(Comparator.LessThan, '2024-01-15T00:00:00'),
+    dateValues,
+  );
+  expect(colorFunction(null)).toBeUndefined();
+  expect(colorFunction('')).toBeUndefined();
+  expect(colorFunction('not a date')).toBeUndefined();
+  // a blank wrapped date must not be read as 1970-01-01
+  expect(colorFunction(new DateWithFormatter(null))).toBeUndefined();
+});
+
+test('temporal rules without a complete target never match', () => {
+  const value = '2024-01-16T00:00:00';
+  expect(
+    getColorFunction(
+      {
+        operator: Comparator.GreaterThan,
+        colorScheme: RED,
+        dateComparisonMode: DateComparisonMode.Absolute,
+      },
+      dateValues,
+    )(value),
+  ).toBeUndefined();
+  expect(
+    getColorFunction(
+      absoluteRule(Comparator.GreaterThan, 'not a date'),
+      dateValues,
+    )(value),
+  ).toBeUndefined();
+  expect(
+    getColorFunction(
+      {
+        operator: Comparator.GreaterThan,
+        colorScheme: RED,
+        dateComparisonMode: DateComparisonMode.Relative,
+        relativeOffset: -7,
+      },
+      dateValues,
+    )(value),
+  ).toBeUndefined();
+  expect(
+    getColorFunction(
+      {
+        operator: Comparator.Between,
+        colorScheme: RED,
+        dateComparisonMode: DateComparisonMode.Absolute,
+        targetDateLeft: '2024-01-10T00:00:00',
+      },
+      dateValues,
+    )(value),
+  ).toBeUndefined();
+});
+
+test('temporal rules use a solid color unless a gradient is requested', () => {
+  const rule = absoluteRule(Comparator.GreaterThan, '2024-01-14T00:00:00');
+  expect(getColorFunction(rule, dateValues)('2024-01-15T00:00:00')).toEqual(
+    RED,
+  );
+  // halfway between the target and the latest value in the column
+  expect(
+    getColorFunction(
+      { ...rule, useGradient: true },
+      dateValues,
+    )('2024-01-15T00:00:00'),
+  ).toEqual('#FF000087');
+});
+
+test('getColorFormatters builds formatters for absolute and relative date rules', () => {
+  mockNow();
+  const data = [
+    { ds: new DateWithFormatter('2024-05-01T00:00:00') },
+    { ds: new DateWithFormatter('2024-05-14T09:00:00') },
+    { ds: new DateWithFormatter(null) },
+  ];
+  const colorFormatters = getColorFormatters(
+    [
+      {
+        ...absoluteRule(Comparator.LessThan, '2024-05-10T00:00:00'),
+        columnFormatting: 'status',
+      },
+      relativeRule(Comparator.GreaterOrEqual, -7),
+      // incomplete rules are skipped
+      {
+        operator: Comparator.GreaterThan,
+        colorScheme: RED,
+        column: 'ds',
+        dateComparisonMode: DateComparisonMode.Absolute,
+      },
+      {
+        operator: Comparator.Between,
+        colorScheme: RED,
+        column: 'ds',
+        dateComparisonMode: DateComparisonMode.Relative,
+        relativeOffsetLeft: -7,
+        relativeUnit: RelativeDateUnit.Day,
+      },
+    ],
+    data,
+  );
+
+  expect(colorFormatters).toHaveLength(2);
+  expect(colorFormatters[0].column).toEqual('ds');
+  expect(colorFormatters[0].columnFormatting).toEqual('status');
+  expect(colorFormatters[0].getColorFromValue(data[0].ds)).toEqual(RED);
+  expect(colorFormatters[0].getColorFromValue(data[1].ds)).toBeUndefined();
+  expect(colorFormatters[0].getColorFromValue(data[2].ds)).toBeUndefined();
+
+  expect(colorFormatters[1].getColorFromValue(data[0].ds)).toBeUndefined();
+  expect(colorFormatters[1].getColorFromValue(data[1].ds)).toEqual(RED);
+  expect(colorFormatters[1].getColorFromValue(data[2].ds)).toBeUndefined();
+});
+
+test('rules without a date comparison mode keep numeric, string and boolean behavior', () => {
+  // numeric: gradient by default, date fields ignored
+  const numeric = getColorFunction(
+    {
+      operator: Comparator.GreaterThan,
+      targetValue: 50,
+      colorScheme: RED,
+      column: 'count',
+      targetDate: '2024-01-15T00:00:00',
+      relativeOffset: -7,
+      relativeUnit: RelativeDateUnit.Day,
+    },
+    countValues,
+  );
+  expect(numeric(50)).toBeUndefined();
+  expect(numeric(100)).toEqual('#FF0000FF');
+
+  // strings that look like dates are still compared as strings
+  const stringRule = getColorFunction(
+    {
+      operator: Comparator.BeginsWith,
+      targetValue: '2024-01',
+      colorScheme: RED,
+      column: 'name',
+    },
+    ['2024-01-15', '2024-02-15'],
+  );
+  expect(stringRule('2024-01-15')).toEqual('#FF0000FF');
+  expect(stringRule('2024-02-15')).toBeUndefined();
+
+  const booleanRule = getColorFunction(
+    {
+      operator: Comparator.IsTrue,
+      targetValue: '',
+      colorScheme: RED,
+      column: 'isMember',
+    },
+    boolValues,
+  );
+  expect(booleanRule(true)).toEqual('#FF0000FF');
+  expect(booleanRule(false)).toBeUndefined();
+  expect(booleanRule(null)).toBeUndefined();
 });

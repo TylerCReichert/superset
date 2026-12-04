@@ -31,6 +31,8 @@ import {
   Comparator,
   ObjectFormattingEnum,
   PercentDenominator,
+  DateComparisonMode,
+  RelativeDateUnit,
 } from '@superset-ui/chart-controls';
 import { GenericDataType } from '@apache-superset/core/common';
 import { FormattingPopoverContent } from './FormattingPopoverContent';
@@ -1328,4 +1330,149 @@ test('opens a saved rule with the stored operator, target value, bound unit, and
         ?.querySelector('.ant-select-content'),
     ).toHaveTextContent('Column sum');
   });
+});
+
+const columnsTemporalType = [
+  {
+    label: 'Order date',
+    value: 'order_date',
+    dataType: GenericDataType.Temporal,
+  },
+  { label: 'Sales', value: 'sales', dataType: GenericDataType.Numeric },
+];
+
+// The date field labels also contain a tooltip icon
+const dateLabelOptions = { exact: false };
+
+test('renders a date picker and no numeric fields for temporal columns', async () => {
+  render(
+    <FormattingPopoverContent
+      onChange={jest.fn()}
+      columns={columnsTemporalType}
+    />,
+  );
+
+  expect(
+    await screen.findByRole('combobox', { name: 'Compare to' }),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByLabelText('Target date', dateLabelOptions),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText('Target value')).not.toBeInTheDocument();
+  expect(
+    screen.queryByLabelText('Min bound', boundLabelOptions),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByLabelText('Offset', dateLabelOptions),
+  ).not.toBeInTheDocument();
+});
+
+test('renders two date pickers for temporal range operators', async () => {
+  render(
+    <FormattingPopoverContent
+      onChange={jest.fn()}
+      columns={columnsTemporalType}
+    />,
+  );
+
+  await selectFieldOption('≤ x ≤', 'Operator');
+
+  expect(
+    await screen.findByLabelText('Left date', dateLabelOptions),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByLabelText('Right date', dateLabelOptions),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByLabelText('Target date', dateLabelOptions),
+  ).not.toBeInTheDocument();
+});
+
+test('submits a relative offset rule for temporal columns', async () => {
+  const onChange = jest.fn();
+  render(
+    <FormattingPopoverContent
+      onChange={onChange}
+      columns={columnsTemporalType}
+    />,
+  );
+
+  await selectFieldOption('Relative to now', 'Compare to');
+  const offsetInput = await screen.findByLabelText('Offset', dateLabelOptions);
+  expect(
+    screen.queryByLabelText('Target date', dateLabelOptions),
+  ).not.toBeInTheDocument();
+
+  await userEvent.type(offsetInput, '-7');
+  await userEvent.click(screen.getByText('Apply'));
+
+  await waitFor(() => {
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        column: 'order_date',
+        operator: Comparator.GreaterThan,
+        dateComparisonMode: DateComparisonMode.Relative,
+        relativeOffset: -7,
+        relativeUnit: RelativeDateUnit.Day,
+      }),
+    );
+  });
+  expect(onChange.mock.calls[0][0]).not.toHaveProperty('targetDate');
+  expect(onChange.mock.calls[0][0]).not.toHaveProperty('targetValue');
+});
+
+test('requires a target date before a temporal rule can be applied', async () => {
+  const onChange = jest.fn();
+  render(
+    <FormattingPopoverContent
+      onChange={onChange}
+      columns={columnsTemporalType}
+    />,
+  );
+
+  await screen.findByLabelText('Target date', dateLabelOptions);
+  await userEvent.click(screen.getByText('Apply'));
+
+  expect(await screen.findByText('Required')).toBeInTheDocument();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+test('opens a saved absolute date rule with its stored date', async () => {
+  render(
+    <FormattingPopoverContent
+      config={{
+        column: 'order_date',
+        operator: Comparator.LessThan,
+        dateComparisonMode: DateComparisonMode.Absolute,
+        targetDate: '2024-01-15T08:30:00',
+      }}
+      onChange={jest.fn()}
+      columns={columnsTemporalType}
+    />,
+  );
+
+  expect(
+    await screen.findByLabelText('Target date', dateLabelOptions),
+  ).toHaveValue('2024-01-15 08:30:00');
+});
+
+test('resets to numeric fields when switching from a temporal to a numeric column', async () => {
+  render(
+    <FormattingPopoverContent
+      onChange={jest.fn()}
+      columns={columnsTemporalType}
+    />,
+  );
+
+  await screen.findByLabelText('Target date', dateLabelOptions);
+  await selectFieldOption('Sales', 'Select column');
+
+  await waitFor(() => {
+    expect(
+      screen.queryByLabelText('Target date', dateLabelOptions),
+    ).not.toBeInTheDocument();
+  });
+  expect(
+    screen.queryByRole('combobox', { name: 'Compare to' }),
+  ).not.toBeInTheDocument();
 });

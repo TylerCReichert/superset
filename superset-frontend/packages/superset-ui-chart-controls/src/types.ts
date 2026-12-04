@@ -565,11 +565,38 @@ export enum PercentDenominator {
   Max = 'max',
 }
 
+export enum DateComparisonMode {
+  Absolute = 'absolute',
+  Relative = 'relative',
+}
+
+export enum RelativeDateUnit {
+  Hour = 'hour',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Quarter = 'quarter',
+  Year = 'year',
+}
+
 export type ConditionalFormattingConfig = {
   operator?: Comparator;
   targetValue?: number | string;
   targetValueLeft?: number;
   targetValueRight?: number;
+  // Only set on rules for date columns. The formatter can't see the column's
+  // type, so this is how it knows the rule is about dates
+  dateComparisonMode?: DateComparisonMode;
+  // Read as UTC when no time zone is given, the same way table cells are read
+  targetDate?: string;
+  targetDateLeft?: string;
+  targetDateRight?: string;
+  // Counted from the start of the current hour, day, month, etc. (UTC), so
+  // -7 days means midnight seven days ago
+  relativeOffset?: number;
+  relativeOffsetLeft?: number;
+  relativeOffsetRight?: number;
+  relativeUnit?: RelativeDateUnit;
   column?: string;
   colorScheme?: RGBColor | string;
   toAllRow?: boolean;
@@ -594,7 +621,7 @@ export type ColorFormatters = {
   columnFormatting?: string;
   objectFormatting?: ObjectFormattingEnum;
   getColorFromValue: (
-    value: number | string | boolean | null,
+    value: number | string | boolean | Date | null,
   ) => string | undefined;
 }[];
 

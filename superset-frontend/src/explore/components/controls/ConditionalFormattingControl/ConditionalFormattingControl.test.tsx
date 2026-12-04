@@ -26,7 +26,11 @@ import {
   waitFor,
   within,
 } from 'spec/helpers/testing-library';
-import { Comparator } from '@superset-ui/chart-controls';
+import {
+  Comparator,
+  DateComparisonMode,
+  RelativeDateUnit,
+} from '@superset-ui/chart-controls';
 import { GenericDataType } from '@apache-superset/core/common';
 import ConditionalFormattingControl, {
   CloseButton,
@@ -449,4 +453,56 @@ test('close button shows a visible focus ring when focused with the keyboard', (
     `2px solid ${supersetTheme.colorPrimary}`,
     { target: ':focus-visible' },
   );
+});
+
+test('renders absolute date rules with their target dates', () => {
+  const value: ConditionalFormattingConfig[] = [
+    {
+      column: 'my_col',
+      operator: Comparator.GreaterThan,
+      colorScheme: 'colorSuccess',
+      dateComparisonMode: DateComparisonMode.Absolute,
+      targetDate: '2024-01-15T00:00:00',
+    },
+    {
+      column: 'my_col',
+      operator: Comparator.BetweenOrEqual,
+      colorScheme: 'colorSuccess',
+      dateComparisonMode: DateComparisonMode.Absolute,
+      targetDateLeft: '2024-01-01T00:00:00',
+      targetDateRight: '2024-01-31T12:30:00',
+    },
+  ];
+  render(<ConditionalFormattingControl {...defaultProps} value={value} />);
+  expect(screen.getByText('my_col > 2024-01-15 00:00:00')).toBeInTheDocument();
+  expect(
+    screen.getByText('2024-01-01 00:00:00 ≤ my_col ≤ 2024-01-31 12:30:00'),
+  ).toBeInTheDocument();
+});
+
+test('renders relative date rules with their offsets', () => {
+  const value: ConditionalFormattingConfig[] = [
+    {
+      column: 'my_col',
+      operator: Comparator.GreaterOrEqual,
+      colorScheme: 'colorSuccess',
+      dateComparisonMode: DateComparisonMode.Relative,
+      relativeOffset: -7,
+      relativeUnit: RelativeDateUnit.Day,
+    },
+    {
+      column: 'my_col',
+      operator: Comparator.Between,
+      colorScheme: 'colorSuccess',
+      dateComparisonMode: DateComparisonMode.Relative,
+      relativeOffsetLeft: -1,
+      relativeOffsetRight: 2,
+      relativeUnit: RelativeDateUnit.Month,
+    },
+  ];
+  render(<ConditionalFormattingControl {...defaultProps} value={value} />);
+  expect(screen.getByText('my_col ≥ now - 7 days')).toBeInTheDocument();
+  expect(
+    screen.getByText('now - 1 months < my_col < now + 2 months'),
+  ).toBeInTheDocument();
 });

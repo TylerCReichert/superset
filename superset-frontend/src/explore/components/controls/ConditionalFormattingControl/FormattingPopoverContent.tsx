@@ -17,6 +17,7 @@
  * under the License.
  */
 import { useMemo, useCallback } from 'react';
+import dayjs, { type Dayjs } from 'dayjs';
 import { t } from '@apache-superset/core/translation';
 import { styled } from '@apache-superset/core/theme';
 import { GenericDataType } from '@apache-superset/core/common';
@@ -26,10 +27,13 @@ import {
   ObjectFormattingEnum,
   ColorSchemeEnum,
   BoundUnit,
+  DateComparisonMode,
+  RelativeDateUnit,
 } from '@superset-ui/chart-controls';
 import {
   Select,
   Button,
+  DatePicker,
   Form,
   FormItem,
   InputNumber,
@@ -44,6 +48,10 @@ import {
   operatorOptions,
   stringOperatorOptions,
   booleanOperatorOptions,
+  datetimeOperatorOptions,
+  dateComparisonModeOptions,
+  relativeDateUnitOptions,
+  TARGET_DATE_FORMAT,
   formattingOptions,
   colorScheme,
   boundUnitOptions,
@@ -123,6 +131,29 @@ const centerValueMaxValidator = targetValueValidator(
   t('Center value should be smaller than max bound'),
 );
 
+// Dates are saved as 'YYYY-MM-DDTHH:mm:ss', so comparing them as text also
+// puts them in date order
+const targetDateValidator =
+  (
+    isOrdered: (otherDate: string, date: string) => boolean,
+    rejectMessage: string,
+  ) =>
+  (otherDate?: string) =>
+  (_: unknown, date?: string) =>
+    !otherDate || !date || isOrdered(otherDate, date)
+      ? Promise.resolve()
+      : Promise.reject(new Error(rejectMessage));
+
+const targetDateLeftValidator = targetDateValidator(
+  (right, left) => left < right,
+  t('This date should be earlier than the right date'),
+);
+
+const targetDateRightValidator = targetDateValidator(
+  (left, right) => right > left,
+  t('This date should be later than the left date'),
+);
+
 const normalizeOptionalNumber = (value: number | string | null | undefined) =>
   value === '' || value === null || value === undefined
     ? undefined
@@ -178,6 +209,49 @@ const rulesTargetValueRight = [
 
 const targetValueLeftDeps = ['targetValueRight'];
 const targetValueRightDeps = ['targetValueLeft'];
+
+const rulesTargetDateLeft = [
+  { required: true, message: t('Required') },
+  ({ getFieldValue }: GetFieldValue) => ({
+    validator: targetDateLeftValidator(getFieldValue('targetDateRight')),
+  }),
+];
+
+const rulesTargetDateRight = [
+  { required: true, message: t('Required') },
+  ({ getFieldValue }: GetFieldValue) => ({
+    validator: targetDateRightValidator(getFieldValue('targetDateLeft')),
+  }),
+];
+
+const targetDateLeftDeps = ['targetDateRight'];
+const targetDateRightDeps = ['targetDateLeft'];
+
+const rulesRelativeOffsetLeft = [
+  { required: true, message: t('Required') },
+  ({ getFieldValue }: GetFieldValue) => ({
+    validator: targetValueLeftValidator(getFieldValue('relativeOffsetRight')),
+  }),
+];
+
+const rulesRelativeOffsetRight = [
+  { required: true, message: t('Required') },
+  ({ getFieldValue }: GetFieldValue) => ({
+    validator: targetValueRightValidator(getFieldValue('relativeOffsetLeft')),
+  }),
+];
+
+const relativeOffsetLeftDeps = ['relativeOffsetRight'];
+const relativeOffsetRightDeps = ['relativeOffsetLeft'];
+
+const getDatePickerValueProps = (value?: string) => ({
+  value: value ? dayjs(value) : undefined,
+});
+
+const getDateFromPickerEvent = (date: Dayjs | null) =>
+  date ? date.format(TARGET_DATE_FORMAT) : undefined;
+
+const DATE_PICKER_DISPLAY_FORMAT = 'YYYY-MM-DD HH:mm:ss';
 
 const rulesMinBound = [
   ({ getFieldValue }: GetFieldValue) => ({
@@ -235,6 +309,7 @@ const shouldFormItemUpdate = (
       isOperatorNone(currentValues.operator) ||
     isOperatorMultiValue(prevValues.operator) !==
       isOperatorMultiValue(currentValues.operator) ||
+    prevValues.dateComparisonMode !== currentValues.dateComparisonMode ||
     prevBounds.showMin !== currentBounds.showMin ||
     prevBounds.showMax !== currentBounds.showMax
   );
@@ -261,6 +336,9 @@ const renderOperator = ({
       break;
     case GenericDataType.Boolean:
       options = booleanOperatorOptions;
+      break;
+    case GenericDataType.Temporal:
+      options = datetimeOperatorOptions;
       break;
     default:
       options = operatorOptions;
@@ -430,12 +508,182 @@ const renderDivergingFields = () => (
   </>
 );
 
+const renderDatePicker = (
+  name: string,
+  label: string,
+  rules: typeof rulesTargetDateLeft,
+  dependencies?: string[],
+) => (
+  <FormItem
+    name={name}
+    label={label}
+    rules={rules}
+    dependencies={dependencies}
+    getValueProps={getDatePickerValueProps}
+    getValueFromEvent={getDateFromPickerEvent}
+    tooltip={t('Dates are compared in UTC.')}
+  >
+    <DatePicker showTime format={DATE_PICKER_DISPLAY_FORMAT} />
+  </FormItem>
+);
+
+const relativeOffsetTooltip = t(
+  'Counted in whole units from the start of the current one, in UTC. Negative values are in the past: -7 days is seven days ago and 0 days is the start of the current day.',
+);
+
+const renderRelativeOffset = (
+  name: string,
+  label: string,
+  rules: typeof rulesRelativeOffsetLeft,
+  dependencies?: string[],
+) => (
+  <FormItem
+    name={name}
+    label={label}
+    rules={rules}
+    dependencies={dependencies}
+    tooltip={relativeOffsetTooltip}
+  >
+    <FullWidthInputNumber precision={0} />
+  </FormItem>
+);
+
+const renderRelativeUnit = (config?: ConditionalFormattingConfig) => (
+  <FormItem
+    name="relativeUnit"
+    label={t('Unit')}
+    rules={rulesRequired}
+    initialValue={config?.relativeUnit ?? RelativeDateUnit.Day}
+  >
+    <Select ariaLabel={t('Unit')} options={relativeDateUnitOptions} />
+  </FormItem>
+);
+
+const renderTemporalFields = (
+  { getFieldValue }: GetFieldValue,
+  config?: ConditionalFormattingConfig,
+) => {
+  // Use the saved rule or the defaults, since the form has no values yet on
+  // the first render
+  const savedOperator = datetimeOperatorOptions.some(
+    option => option.value === config?.operator,
+  )
+    ? config?.operator
+    : undefined;
+  const operator: Comparator =
+    getFieldValue('operator') ??
+    savedOperator ??
+    datetimeOperatorOptions[0].value;
+  const mode: DateComparisonMode =
+    getFieldValue('dateComparisonMode') ??
+    config?.dateComparisonMode ??
+    DateComparisonMode.Absolute;
+  const isMultiValue = isOperatorMultiValue(operator);
+  const isRelative = mode === DateComparisonMode.Relative;
+
+  let targetFields;
+  if (isRelative && isMultiValue) {
+    targetFields = (
+      <Row gutter={12}>
+        <Col span={8}>
+          {renderRelativeOffset(
+            'relativeOffsetLeft',
+            t('Left offset'),
+            rulesRelativeOffsetLeft,
+            relativeOffsetLeftDeps,
+          )}
+        </Col>
+        <Col span={8}>
+          {renderRelativeOffset(
+            'relativeOffsetRight',
+            t('Right offset'),
+            rulesRelativeOffsetRight,
+            relativeOffsetRightDeps,
+          )}
+        </Col>
+        <Col span={8}>{renderRelativeUnit(config)}</Col>
+      </Row>
+    );
+  } else if (isRelative) {
+    targetFields = (
+      <Row gutter={12}>
+        <Col span={12}>
+          {renderRelativeOffset('relativeOffset', t('Offset'), rulesRequired)}
+        </Col>
+        <Col span={12}>{renderRelativeUnit(config)}</Col>
+      </Row>
+    );
+  } else if (isMultiValue) {
+    targetFields = (
+      <Row gutter={12}>
+        <Col span={12}>
+          {renderDatePicker(
+            'targetDateLeft',
+            t('Left date'),
+            rulesTargetDateLeft,
+            targetDateLeftDeps,
+          )}
+        </Col>
+        <Col span={12}>
+          {renderDatePicker(
+            'targetDateRight',
+            t('Right date'),
+            rulesTargetDateRight,
+            targetDateRightDeps,
+          )}
+        </Col>
+      </Row>
+    );
+  } else {
+    targetFields = (
+      <Row gutter={12}>
+        <Col span={24}>
+          {renderDatePicker('targetDate', t('Target date'), rulesRequired)}
+        </Col>
+      </Row>
+    );
+  }
+
+  return (
+    <>
+      <Row gutter={12}>
+        <Col span={8}>
+          {renderOperator({
+            columnType: GenericDataType.Temporal,
+            config: { ...config, operator: savedOperator },
+          })}
+        </Col>
+        <Col span={16}>
+          <FormItem
+            name="dateComparisonMode"
+            label={t('Compare to')}
+            rules={rulesRequired}
+            initialValue={
+              config?.dateComparisonMode ?? DateComparisonMode.Absolute
+            }
+          >
+            <Select
+              ariaLabel={t('Compare to')}
+              options={dateComparisonModeOptions}
+            />
+          </FormItem>
+        </Col>
+      </Row>
+      {targetFields}
+    </>
+  );
+};
+
 const renderOperatorFields = (
   { getFieldValue }: GetFieldValue,
   columnType?: GenericDataType,
   serverPagination?: boolean,
   config?: ConditionalFormattingConfig,
 ) => {
+  if (columnType === GenericDataType.Temporal) {
+    return renderTemporalFields({ getFieldValue }, config);
+  }
+
   const columnTypeString = columnType === GenericDataType.String;
   const columnTypeBoolean = columnType === GenericDataType.Boolean;
   const operatorColSpan = columnTypeString || columnTypeBoolean ? 8 : 6;
@@ -625,6 +873,10 @@ export const FormattingPopoverContent = ({
 
         case GenericDataType.Boolean:
           defaultOperator = booleanOperatorOptions[0].value;
+          break;
+
+        case GenericDataType.Temporal:
+          defaultOperator = datetimeOperatorOptions[0].value;
           break;
 
         default:

@@ -21,6 +21,8 @@ import {
   ObjectFormattingEnum,
   BoundUnit,
   PercentDenominator,
+  DateComparisonMode,
+  RelativeDateUnit,
 } from '@superset-ui/chart-controls';
 import { t } from '@apache-superset/core/translation';
 
@@ -53,6 +55,35 @@ export const booleanOperatorOptions = [
   { value: Comparator.IsFalse, label: t('is false') },
   { value: Comparator.IsNotNull, label: t('is not null') },
 ];
+
+export const datetimeOperatorOptions = [
+  { value: Comparator.GreaterThan, label: '>' },
+  { value: Comparator.LessThan, label: '<' },
+  { value: Comparator.GreaterOrEqual, label: '≥' },
+  { value: Comparator.LessOrEqual, label: '≤' },
+  { value: Comparator.Equal, label: '=' },
+  { value: Comparator.NotEqual, label: '≠' },
+  { value: Comparator.Between, label: '< x <' },
+  { value: Comparator.BetweenOrEqual, label: '≤ x ≤' },
+  { value: Comparator.BetweenOrLeftEqual, label: '≤ x <' },
+  { value: Comparator.BetweenOrRightEqual, label: '< x ≤' },
+];
+
+export const dateComparisonModeOptions = [
+  { value: DateComparisonMode.Absolute, label: t('Specific date') },
+  { value: DateComparisonMode.Relative, label: t('Relative to now') },
+];
+
+export const relativeDateUnitOptions = [
+  { value: RelativeDateUnit.Hour, label: t('hours') },
+  { value: RelativeDateUnit.Day, label: t('days') },
+  { value: RelativeDateUnit.Week, label: t('weeks') },
+  { value: RelativeDateUnit.Month, label: t('months') },
+  { value: RelativeDateUnit.Quarter, label: t('quarters') },
+  { value: RelativeDateUnit.Year, label: t('years') },
+];
+
+export const TARGET_DATE_FORMAT = 'YYYY-MM-DD[T]HH:mm:ss';
 
 export const formattingOptions = [
   {

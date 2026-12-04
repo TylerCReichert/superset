@@ -19,7 +19,12 @@
 import memoizeOne, { type MemoizedFn } from 'memoize-one';
 import { isString, isBoolean } from 'lodash-es';
 import { isBlank } from '@apache-superset/core/utils';
-import { addAlpha, DataRecord, rgbaToHex } from '@superset-ui/core';
+import {
+  addAlpha,
+  DataRecord,
+  normalizeTimestamp,
+  rgbaToHex,
+} from '@superset-ui/core';
 import { type RGBColor } from '@superset-ui/core/components';
 import tinycolor from 'tinycolor2';
 import {
@@ -31,7 +36,148 @@ import {
   ColorSchemeEnum,
   BoundUnit,
   PercentDenominator,
+  DateComparisonMode,
+  RelativeDateUnit,
 } from '../types';
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+export const toTimestamp = (value: unknown): number | undefined => {
+  if (value instanceof Date) {
+    // A blank date would otherwise count as 1970-01-01, since that is what
+    // 'new Date(null)' returns
+    if ('input' in value) {
+      const { input } = value as Date & { input?: unknown };
+      if (input === null || input === undefined || input === '') {
+        return undefined;
+      }
+    }
+    const timestamp = value.getTime();
+    return Number.isNaN(timestamp) ? undefined : timestamp;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const timestamp = Date.parse(normalizeTimestamp(value.trim()));
+    return Number.isNaN(timestamp) ? undefined : timestamp;
+  }
+  return undefined;
+};
+
+export const startOfDateUnit = (
+  timestamp: number,
+  unit: RelativeDateUnit,
+): number => {
+  const date = new Date(timestamp);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const dayStart = Math.floor(timestamp / DAY_MS) * DAY_MS;
+  switch (unit) {
+    case RelativeDateUnit.Hour:
+      return Math.floor(timestamp / HOUR_MS) * HOUR_MS;
+    case RelativeDateUnit.Week:
+      // weeks start on Monday
+      return dayStart - ((date.getUTCDay() + 6) % 7) * DAY_MS;
+    case RelativeDateUnit.Month:
+      return Date.UTC(year, month, 1);
+    case RelativeDateUnit.Quarter:
+      return Date.UTC(year, month - (month % 3), 1);
+    case RelativeDateUnit.Year:
+      return Date.UTC(year, 0, 1);
+    case RelativeDateUnit.Day:
+    default:
+      return dayStart;
+  }
+};
+
+// Offsets count from the start of the current hour, day, month, etc., so
+// -7 days is midnight UTC seven days ago rather than exactly 7 days before now
+export const resolveRelativeDate = (
+  offset: number,
+  unit: RelativeDateUnit,
+  now: number = Date.now(),
+): number => {
+  const start = startOfDateUnit(now, unit);
+  const date = new Date(start);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  switch (unit) {
+    case RelativeDateUnit.Hour:
+      return start + offset * HOUR_MS;
+    case RelativeDateUnit.Week:
+      return start + offset * 7 * DAY_MS;
+    case RelativeDateUnit.Month:
+      return Date.UTC(year, month + offset, 1);
+    case RelativeDateUnit.Quarter:
+      return Date.UTC(year, month + offset * 3, 1);
+    case RelativeDateUnit.Year:
+      return Date.UTC(year + offset, 0, 1);
+    case RelativeDateUnit.Day:
+    default:
+      return start + offset * DAY_MS;
+  }
+};
+
+type DateTargets = {
+  targetValue?: number;
+  targetValueLeft?: number;
+  targetValueRight?: number;
+};
+
+const resolveDateTargets = (
+  {
+    dateComparisonMode,
+    targetDate,
+    targetDateLeft,
+    targetDateRight,
+    relativeOffset,
+    relativeOffsetLeft,
+    relativeOffsetRight,
+    relativeUnit,
+  }: ConditionalFormattingConfig,
+  now: number,
+): DateTargets => {
+  if (dateComparisonMode === DateComparisonMode.Relative) {
+    const resolve = (offset: number | undefined) =>
+      typeof offset === 'number' && relativeUnit !== undefined
+        ? resolveRelativeDate(offset, relativeUnit, now)
+        : undefined;
+    return {
+      targetValue: resolve(relativeOffset),
+      targetValueLeft: resolve(relativeOffsetLeft),
+      targetValueRight: resolve(relativeOffsetRight),
+    };
+  }
+  return {
+    targetValue: toTimestamp(targetDate),
+    targetValueLeft: toTimestamp(targetDateLeft),
+    targetValueRight: toTimestamp(targetDateRight),
+  };
+};
+
+const hasComparisonTarget = (config: ConditionalFormattingConfig): boolean => {
+  const { operator } = config;
+  if (operator === undefined) {
+    return false;
+  }
+  if (operator === Comparator.None) {
+    return true;
+  }
+  const isMultiValue = MultipleValueComparators.includes(operator);
+  if (config.dateComparisonMode !== undefined) {
+    const targets = resolveDateTargets(config, 0);
+    return isMultiValue
+      ? targets.targetValueLeft !== undefined &&
+          targets.targetValueRight !== undefined
+      : targets.targetValue !== undefined;
+  }
+  return isMultiValue
+    ? config.targetValueLeft !== undefined &&
+        config.targetValueRight !== undefined
+    : config.targetValue !== undefined;
+};
 
 export const round = (num: number, precision = 0) =>
   Number(`${Math.round(Number(`${num}e+${precision}`))}e-${precision}`);
@@ -131,13 +277,13 @@ const isSpecialColor = (value: unknown): value is ColorSchemeEnum =>
   Object.values(ColorSchemeEnum).includes(value as ColorSchemeEnum);
 
 export const getColorFunction = (
-  {
+  config: ConditionalFormattingConfig,
+  rawColumnValues: number[] | string[] | (boolean | null)[],
+  alpha?: boolean,
+) => {
+  const {
     operator,
-    targetValue,
-    targetValueLeft,
-    targetValueRight,
     colorScheme,
-    useGradient,
     minBound: rawMinBound,
     maxBound: rawMaxBound,
     centerValue: rawCenterValue,
@@ -146,10 +292,43 @@ export const getColorFunction = (
     highColor,
     boundUnit,
     percentDenominator,
-  }: ConditionalFormattingConfig,
-  columnValues: number[] | string[] | (boolean | null)[],
-  alpha?: boolean,
-) => {
+    dateComparisonMode,
+    relativeUnit,
+  } = config;
+
+  // Dates are turned into numbers so the number comparisons below work for them
+  const isTemporal = dateComparisonMode !== undefined;
+  const { targetValue, targetValueLeft, targetValueRight } = isTemporal
+    ? resolveDateTargets(config, Date.now())
+    : config;
+  const columnValues = isTemporal
+    ? (rawColumnValues as unknown[])
+        .map(toTimestamp)
+        .filter((value): value is number => value !== undefined)
+    : rawColumnValues;
+  // The gradient checkbox is only shown for numeric columns, so default to
+  // a solid color for dates
+  const useGradient = isTemporal
+    ? (config.useGradient ?? false)
+    : config.useGradient;
+  // '= 0 days' should match any time today, not only midnight, so both dates
+  // are rounded down to the start of their day (or hour, month, etc.)
+  const equalityUnit =
+    dateComparisonMode === DateComparisonMode.Relative &&
+    relativeUnit !== undefined &&
+    (operator === Comparator.Equal || operator === Comparator.NotEqual)
+      ? relativeUnit
+      : undefined;
+  const toComparableDate = (value: unknown) => {
+    const timestamp = toTimestamp(value);
+    if (timestamp === undefined) {
+      return null;
+    }
+    return equalityUnit === undefined
+      ? timestamp
+      : startOfDateUnit(timestamp, equalityUnit);
+  };
+
   const resolvePercentBound = (bound: number | undefined) => {
     if (boundUnit !== BoundUnit.Percent || bound === undefined) {
       return bound;
@@ -394,7 +573,12 @@ export const getColorFunction = (
       break;
   }
 
-  return (value: number | string | boolean | null) => {
+  return (rawValue: number | string | boolean | Date | null) => {
+    const value = (isTemporal ? toComparableDate(rawValue) : rawValue) as
+      | number
+      | string
+      | boolean
+      | null;
     if (isBlank(value) && operator !== Comparator.IsNull) {
       return undefined;
     }
@@ -525,15 +709,7 @@ export const getColorFormatters: MemoizedFn<GetColorFormatters> = memoizeOne(
           resolvedColorScheme = theme[config.colorScheme] as string;
         }
 
-        if (
-          config?.column !== undefined &&
-          (config?.operator === Comparator.None ||
-            (config?.operator !== undefined &&
-              (MultipleValueComparators.includes(config?.operator)
-                ? config?.targetValueLeft !== undefined &&
-                  config?.targetValueRight !== undefined
-                : config?.targetValue !== undefined)))
-        ) {
+        if (config?.column !== undefined && hasComparisonTarget(config)) {
           acc.push({
             column: config?.column,
             toAllRow: config?.toAllRow,
